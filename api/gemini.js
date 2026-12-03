@@ -31,6 +31,22 @@ Return ONLY a valid JSON object (no markdown fences, no extra text before or aft
 - Estimate salary only when the job location and seniority are clear enough to give a useful approximate range. Never imply the estimate is verified or guaranteed; if location is unknown or evidence is insufficient, use null for minimum and maximum, "unavailable" for period, and explain what is missing in note.
 - Use a realistic range and matching ISO 4217 currency. Keep salary period consistent with the estimate.`;
 
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+const MAX_PRIMARY_RETRIES = 1;
+const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
+
+function wait(milliseconds) {
+  return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+function getRetryDelay(response, retryIndex) {
+  const retryAfter = Number(response.headers.get("retry-after"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(retryAfter * 1000, 3000);
+  }
+  return 500 * (2 ** retryIndex) + Math.floor(Math.random() * 250);
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({
@@ -73,45 +89,76 @@ export default async function handler(req, res) {
   }
 
   try {
-    const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{
-              text: `${SYSTEM_PROMPT}\n\nWrite all explanatory text in ${requestedLanguage === "hi" ? "Hindi" : "English"}. Keep skill names and missing_keywords exactly as written in the job description, and keep JSON keys, enum values, currency codes, and numeric values unchanged.`
-            }]
-          },
-          contents: [
-            {
-              parts: [{
-                text: `Resume:\n${resume}\n\nJob Description:\n${jobDesc}`
-              }]
-            }
-          ],
-          generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 3072,
-            responseMimeType: "application/json"
-          }
-        })
+    const requestBody = JSON.stringify({
+      systemInstruction: {
+        parts: [{
+          text: `${SYSTEM_PROMPT}\n\nWrite all explanatory text in ${requestedLanguage === "hi" ? "Hindi" : "English"}. Keep skill names and missing_keywords exactly as written in the job description, and keep JSON keys, enum values, currency codes, and numeric values unchanged.`
+        }]
+      },
+      contents: [
+        {
+          parts: [{
+            text: `Resume:\n${resume}\n\nJob Description:\n${jobDesc}`
+          }]
+        }
+      ],
+      generationConfig: {
+        maxOutputTokens: 3072,
+        responseMimeType: "application/json"
       }
-    );
+    });
 
-    const data = await response.json();
+    let lastResponse;
+    let lastData;
 
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: data.error?.message || "Gemini API request failed."
+    for (const [modelIndex, model] of GEMINI_MODELS.entries()) {
+      const attempts = modelIndex === 0 ? MAX_PRIMARY_RETRIES + 1 : 1;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey
+            },
+            body: requestBody
+          }
+        );
+        const data = await response.json();
+
+        if (response.ok) {
+          return res.status(200).json(data);
+        }
+
+        lastResponse = response;
+        lastData = data;
+        if (!RETRYABLE_STATUS_CODES.has(response.status)) {
+          return res.status(response.status).json({
+            error: data.error?.message || "Gemini API request failed."
+          });
+        }
+
+        if (attempt < attempts - 1) {
+          await wait(getRetryDelay(response, attempt));
+        }
+      }
+    }
+
+    if (lastResponse) {
+      console.error("Gemini models are temporarily unavailable:", {
+        status: lastResponse.status,
+        error: lastData?.error?.message
+      });
+      return res.status(lastResponse.status).json({
+        error: lastData?.error?.message ||
+          "The AI service is temporarily busy. Please wait a moment and try again."
       });
     }
 
-    return res.status(200).json(data);
+    return res.status(502).json({
+      error: "Gemini API request could not be completed."
+    });
 
   } catch (error) {
     console.error("Gemini backend error:", error.message);

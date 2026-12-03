@@ -187,6 +187,26 @@ textarea:focus {
   background: var(--card);
 }
 textarea::placeholder { color: #92958b; }
+.resume-label-field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.resume-label-field input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--soft-surface);
+}
+.resume-label-field input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--card);
+}
 
 /* Analyze Button */
 .analyze-btn {
@@ -660,6 +680,10 @@ footer a:hover { text-decoration: underline; }
         <input id="resumeFile" type="file" accept=".pdf,application/pdf">
         <span id="resumeFileStatus" class="file-status" aria-live="polite"></span>
       </div>
+      <label class="resume-label-field" for="resumeLabel">
+        Name this analysis (optional):
+        <input id="resumeLabel" type="text" maxlength="80" placeholder="e.g. Data Analyst resume">
+      </label>
       <textarea id="resume" placeholder="Paste your full resume text here...&#10;&#10;Include:&#10;- Your name and contact&#10;- Work experience&#10;- Skills&#10;- Education&#10;- Projects"></textarea>
     </div>
     <div class="input-card">
@@ -688,7 +712,7 @@ footer a:hover { text-decoration: underline; }
       <h3 id="historyTitle">Analysis history</h3>
       <button id="clearHistoryBtn" class="secondary-btn" type="button">Clear history</button>
     </div>
-    <p class="history-note">Saved in this browser only. Resume and job-description text are not saved.</p>
+    <p class="history-note">Saved in this browser only. Resume and job-description text are not saved; analysis names are saved.</p>
     <div id="historyList" class="history-list" aria-live="polite"></div>
   </section>
 
@@ -863,6 +887,10 @@ function isValidAnalysis(analysis, allowLegacyInterviewPrep = false) {
 async function analyzeResume() {
   const resume = document.getElementById('resume').value.trim();
   const jobDesc = document.getElementById('jobDesc').value.trim();
+  const enteredLabel = document.getElementById('resumeLabel').value.trim();
+  const selectedFile = document.getElementById('resumeFile').files?.[0];
+  const resumeLabel = enteredLabel ||
+    (selectedFile ? selectedFile.name.replace(/\.pdf$/i, '') : 'Resume analysis');
   const resultsDiv = document.getElementById('results');
   const analyzeBtn = document.getElementById('analyzeBtn');
   document.getElementById('resultsActions').hidden = true;
@@ -965,7 +993,7 @@ async function analyzeResume() {
     if (!isValidAnalysis(analysis)) throw new Error('AI response missing required fields');
 
     displayResults(analysis);
-    saveAnalysis(analysis);
+    saveAnalysis(analysis, resumeLabel);
   } catch (error) {
     if (error && error.name === 'AbortError') {
       resultsDiv.innerHTML = `
@@ -1167,21 +1195,25 @@ function renderHistory() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'history-entry';
+    const title = document.createElement('span');
+    const label = record.resumeLabel || 'Resume analysis';
+    title.textContent = `${label} · ATS score: ${record.analysis.ats_score}/100`;
     const date = document.createElement('span');
     date.textContent = new Date(record.createdAt).toLocaleString();
     const summary = document.createElement('span');
     summary.textContent = record.analysis.summary || 'Resume analysis';
-    button.textContent = `ATS score: ${record.analysis.ats_score}/100`;
-    button.append(date, summary);
+    button.setAttribute('aria-label', `Open full analysis for ${label}, ATS score ${record.analysis.ats_score} out of 100`);
+    button.append(title, date, summary);
     button.addEventListener('click', () => displayResults(record.analysis));
     historyList.appendChild(button);
   });
 }
 
-function saveAnalysis(analysis) {
+function saveAnalysis(analysis, resumeLabel) {
   const record = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     createdAt: new Date().toISOString(),
+    resumeLabel,
     analysis
   };
   const updatedHistory = [record, ...analysisHistory].slice(0, MAX_HISTORY_ITEMS);
